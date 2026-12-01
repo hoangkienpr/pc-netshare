@@ -61,6 +61,121 @@ Mặc định dashboard gọi `http://localhost:8080`. Nếu backend ở máy kh
 flutter run -d windows --dart-define=PC_NETSHARE_BACKEND=http://192.168.1.10:8080
 ```
 
+## Screen Cast Receiver (DLNA / UPnP + Chromecast)
+
+Backend tự quảng bá máy tính trên LAN như một **DLNA/UPnP MediaRenderer** và một
+**Chromecast receiver** ngay khi HTTP server khởi động (xem tab **Screen Cast**
+trên dashboard để theo dõi trạng thái).
+
+| Cổng | Giao thức | Endpoint / vai trò |
+|---|---|---|
+| UDP 1900 | SSDP | M-SEARCH trả lời đủ target: `upnp:rootdevice`, UUID, `MediaRenderer:1`, `AVTransport:1`, `RenderingControl:1`, `urn:dial-multiscreen-org:service:dial:1` (kèm `APPLICATION-URL`). Định kỳ gửi `NOTIFY ssdp:alive` cho từng interface mạng. |
+| UDP 5353 | mDNS / DNS-SD | Trả lời PTR/SRV/TXT/A cho `_googlecast._tcp.local` → Chrome / Google Home / app Cast thấy thiết bị `PC NetShare`. |
+| HTTP (8080) | DIAL | `/dial`, `/dial/apps`, `/dial/apps/<app>` (GET/POST/DELETE) để liệt kê và khởi chạy app (YouTube, Netflix, Browser...). |
+| HTTP (8080) | UPnP SOAP | `/description.xml`, `/avtransport.xml`, `/renderingcontrol.xml`, `/avtransport/control`, `/renderingcontrol/control`, chấp nhận SUBSCRIBE. |
+| TCP 8008 | CastV2 WebSocket | Bắt tay CONNECT/PING, trả `RECEIVER_STATUS`, nhận `LAUNCH`/`STOP`/`GET_APP_AVAILABILITY` (dùng cho test/local). |
+| TCP 8009 | CastV2 TLS (chuẩn Chromecast) | Protobuf đóng khung 4-byte big-endian trên `SecureSocket`, chứng chỉ self-signed trong `assets/cast_*.pem`. Đây là cổng HK-Super `dart_cast` và mDNS SRV quảng bá. |
+
+Cách dùng:
+
+1. Điện thoại/TV cùng mạng LAN. Với **Chromecast**: mở Chrome → `⋮` →
+   **Cast, save, and share** → **Cast tab/screen** → chọn **PC NetShare Receiver**.
+   Với **DLNA**: mở app điều khiển DLNA (BubbleUPnP, Web Video Caster...) →
+   chọn **PC NetShare Receiver** rồi đẩy link media.
+2. Media nhận được phát **ngay trong tab Screen Cast của dashboard** (player nhúng
+   `media_kit`, tự đổi bài và tự phát; nhấn nút loa để bật tiếng). Card "Khám phá"
+   cho biết nhanh 3 dịch vụ SSDP/mDNS/CastV2 đã sẵn sàng chưa. Dashboard gửi
+   heartbeat nên backend **không mở cửa sổ Edge player riêng** nữa.
+
+Cấu hình:
+
+```powershell
+$env:PC_NETSHARE_CAST_PORT = '18008'  # đổi cổng CastV2 (mặc định 8008)
+$env:PC_NETSHARE_NO_CAST = '1'        # tắt hẳn DIAL/mDNS/CastV2, chỉ còn DLNA
+```
+
+Kiểm tra nhanh từ máy khác (hoặc chính máy này):
+
+```bash
+dart run tool/cast_discovery_check.dart 8080 8008
+```
+
+> Nếu thiết bị khác vẫn không thấy: kiểm tra cùng subnet (tắt AP isolation /
+> guest WiFi), mở Firewall cho **UDP 1900**, **UDP 5353**, **TCP 8009** (CastV2
+> TLS) và cổng HTTP 8080. Backend tự thêm rule bằng `netsh` khi chạy quyền Admin; chạy
+> `build_admin.bat` / "Run as administrator" nếu chưa có rule. Máy có nhiều card
+> mạng (WiFi + Ethernet) vẫn hoạt động: mỗi interface có socket SSDP/mDNS riêng
+> và `LOCATION` trả về IP cùng subnet với thiết bị gửi yêu cầu.
+
+> **Giới hạn:** CastV2 ở mức receiver điều khiển (connect/status/launch URL) và
+> mở media bằng Edge/Chrome. Chiếu màn hình pixel-perfect của Google Cast
+> (Mirroring/WebRTC) không được triển khai.
+
+## Media Download
+
+Tab **Media Download** trên sidebar (ngay dưới Screen Cast): dán link video →
+**Giải mã** → chọn chất lượng HD/SD, thư mục lưu → **Tải xuống**.
+
+| Endpoint | Mô tả |
+|---|---|
+| `POST /api/social/resolve` | `{url}` → tiêu đề, nguồn, thumbnail, URL HD/SD. |
+| `POST /api/social/download` | `{url, directUrl, title, ext, quality, saveDir}` → đưa vào hàng đợi tải, trả `taskId`. Kết quả resolve có `formats[]` (nhãn như `1080p`, `MP3 · audio (136 kbps)`, `Âm thanh m4a`) để chọn chất lượng/định dạng. |
+| `GET /api/http/tasks` | Tiến độ các tác vụ (dùng chung với HTTP Client). |
+| `POST /api/http/download/pause\|resume\|cancel` | Điều khiển tác vụ. |
+
+Nguồn hỗ trợ:
+- **TikTok / Douyin**: TikWM API, fallback scrape trang share.
+- **Facebook / fb.watch**: fdown API, fallback scrape `hd_src` / `og:video`.
+- **YouTube**: Innertube player API (nhiều client dự phòng, self-signed không cần).
+- **Suno (suno.com / suno.ai / CDN)**: bóc `media_urls` / `audio_url` trong HTML,
+  fallback đoán `cdn1.suno.ai/<id>.mp3`. Hỗ trợ cả link audio trực tiếp.
+  Audio CloudFront của Suno bị mã hoá AES-CTR: backend tự xin khoá
+  `/api/mango/rights`, giải mã rồi dùng ffmpeg-static convert sang **MP3**.
+- **Instagram / X / Reddit / trang khác**: best-effort qua thẻ `og:video` /
+  JSON-LD `contentUrl` / URL `.mp4` trong HTML.
+
+YouTube: ưu tiên **itag 18/22 (progressive merged)** vì các itag adaptive
+(136/398...) bị YouTube chặn sau ~8MB. Stream adaptive được tải tuần tự từng
+chunk 4MB, tự xin URL mới khi bị "đốt", dùng đúng User-Agent của client đã ký
+URL, bỏ HEAD và `X-Goog-Visitor-Id` lúc tải. Facebook thử thêm trang
+`facebook.com/plugins/video.php` và nhiều mẫu `playable_url` khi scrape.
+
+> Giới hạn: các trang yêu cầu đăng nhập hoặc nhúng JS phức tạp có thể không
+> giải mã được. Riêng **TikTok**: CDN (Akamai) có thể chặn thẳng IP mạng của bạn
+> (trả "Access Denied" cho cả playAddr/downloadAddr). Khi đó đặt
+> `PC_NETSHARE_HTTP_PROXY=host:port` để định tuyến lượt tải qua proxy/VPN. YouTube đôi khi trả format adaptive (video hoặc audio riêng,
+> thường là `.webm`) thay vì progressive có tiếng — khi đó file tải về có thể
+> không có âm thanh. Tool báo rõ phần mở rộng trong kết quả giải mã.
+
+## Media Tool
+
+Tab **Media Tool**: chọn file → chọn phép xử lý → **Xử lý**. Chạy bằng ffmpeg-static
+có sẵn trên máy, có thanh tiến độ và nút hủy.
+
+| Phép | Lệnh ffmpeg |
+|---|---|
+| Nén video (H.264) | `-c:v libx264 -crf <23/28/32> -preset veryfast -c:a aac` |
+| Đổi sang MP3 | `-vn -codec:a libmp3lame -qscale:a 2` |
+| Đổi sang MP4 | `-c:v libx264 -crf 23 -c:a aac` |
+| Đổi độ phân giải | `-vf scale=-2:<480/720/1080>` |
+| Cắt đoạn | `-ss <start> -to <end> -c copy` |
+| Tách audio (M4A) | `-vn -c:a aac -b:a 192k` |
+
+Endpoint: `POST /api/media/convert/start`, `GET /api/media/convert/tasks`,
+`POST /api/media/convert/cancel`.
+
+## Media Server (DLNA)
+
+Tab **Media Server**: quảng bá PC như một **DLNA MediaServer (ContentDirectory:1)**
+để TV / BubbleUPnP / VLC duyệt và phát kho media của PC (chiều ngược của Screen Cast).
+
+- SSDP quảng bá `MediaServer:1` + `ContentDirectory:1` (UUID riêng, không đụng receiver).
+- `GET /mediaserver.xml` (device description), `GET /mediaserver/scpd.xml`.
+- `POST /mediaserver/control` nhận `Browse` → trả DIDL-Lite; `res` trỏ tới
+  `/api/preview?path=...` (stream inline, có Range).
+- Thư mục gốc = thư mục chia sẻ HTTP hiện tại; `ObjectID=0` là gốc.
+- `GET /api/mediaserver/status` cho tab hiển thị trạng thái + số lượt browse.
+
 ## Tính năng thật
 
 | Tính năng | Triển khai |
@@ -72,7 +187,7 @@ flutter run -d windows --dart-define=PC_NETSHARE_BACKEND=http://192.168.1.10:808
 | HTTP/FTP/SMB Client nâng cao | Breadcrumb click được + bookmark thư mục + ô tìm kiếm theo tên; nút **Tải lên** file local vào server từ xa; right-click **Đổi tên / Xoá / Tạo thư mục**; tốc độ + ETA trên hàng đợi; HTTP có **Tạm dừng / Tải tiếp** (Range + `.part`) |
 | Mini-player | Cửa sổ player app-mode có nút bài trước/tiếp, danh sách phát và tự sang bài kế khi kết thúc |
 | System tray (app desktop) | Nút X ẩn app xuống khay, click icon để mở lại, menu Thoát (đóng cả backend đi kèm) |
-| ADB WiFi tool | Tab **ADB WiFi**: tự tìm `adb.exe`, connect/pair/disconnect, quản lý adb server, `tcpip 5555`. Nút **Công cụ** trên mỗi thiết bị có **10 nhóm tool nhỏ**: 1 UI automation, 2 App & debloat, 3 Tinh chỉnh hệ thống, 4 File/log/chẩn đoán, 5 Scrcpy/audio, 6 SystemUI Tuner & gesture, 7 Pin/hiệu năng/nền (Doze, standby), 8 Mạng/DNS/Proxy/forward-reverse, 9 Local automation (Shizuku/Termux/script .sh), 10 ADB Shell. Tất cả chạy lệnh thật qua `/api/adb/*` |
+| ADB WiFi tool | Tab **ADB WiFi** (giao diện gọn, hiện đại): **card Kết nối** đặt ở trên cùng gộp connect WiFi / ghép đôi / quét thiết bị / điều khiển adb server trong một chỗ. Nút **Quét thiết bị WiFi** (mDNS + quét cổng 5555) liệt kê điện thoại đang bật Wireless debugging thành các chip `IP:port` — nhấn chip để kết nối. **Device Card** là nơi duy nhất chứa thông tin thiết bị: model • Android/SDK • pin • serial, **dropdown chọn thiết bị** (khi có nhiều máy) và **nút Ngắt kết nối** nằm ngay trong card. Trang công cụ gồm: thanh **Thao tác nhanh** dạng chip gọn (chụp ảnh, Night, cài APK, script .sh, Light), **Album ảnh chụp màn hình**, ô **Tham số lệnh ($V)** thay cho "giá trị dùng chung", và **10 tab tool xếp ngang dạng segmented**: 1 **Remote** (bố cục 5 cột × 8 hàng đúng như bảng điều khiển: wifi/data, thông báo, cuộn/vuốt, up/left/ok/right/down, sleep/recent/home/back/wake, tap/gõ chữ/key code/mở url/power — **không kẻ đường lưới**, nút nền màu bo góc; panel **SCREEN** bên phải hiển thị ảnh chụp màn hình thật từ `/api/adb/screenshot`, có nút làm mới), 2 **App** (lưới app thật từ `pm list packages -3`, **icon thật lấy từ APK** qua `pm path` + `unzip`/`aapt2` có cache đĩa, lọc/sắp xếp A→Z, **chế độ chọn nhiều app** để gỡ/tắt/dừng/xoá dữ liệu hàng loạt, menu: mở app, thông tin, dừng, xoá dữ liệu, tắt/bật, phiên bản, **quyền app** (bật/tắt runtime permission), **xuất APK**, copy package, gỡ cài đặt), 3 Tinh chỉnh hệ thống, 4 File/log/chẩn đoán (trình duyệt thư mục tree, đọc log, **Live Log 3s** + ô lọc), 5 Scrcpy/audio, 6 **SystemUI** (theme Dark/Night-light, DPI 320…480 + tuỳ ý, font scale, size, statusbar, immersive/gesture/animation/touches), 7 Pin/hiệu năng/nền, 8 Mạng/DNS/Proxy/forward-reverse, 9 **Debloat** (quét app China theo ROM Xiaomi/Huawei/OPPO/vivo/Transsion, chọn từng app rồi gỡ thật bằng `pm uninstall -k --user 0`; fix thông báo/DND, locale vi-VN, mạng & VoLTE), 10 ADB Shell. Cột phải là **2 cột kết quả** (Kết quả lệnh + Log) có cuộn. Tất cả chạy lệnh thật qua `/api/adb/*` |
 | Lịch sử | Lưu trong `%APPDATA%\PCNetShare\config.json`, cập nhật khi kết nối thành công |
 | Clipboard | GET/POST `/api/clipboard`, đồng bộ tự động mỗi 5s, đọc/ghi clipboard hệ thống |
 | Tin nhắn | Chat kiểu iMessage: **A (trái) = điện thoại, B (phải) = PC**, bubble + avatar, tự cuộn xuống. **Trả lời từng tin** (quote), **like** ❤️, badge **số tin chưa đọc** trên thanh điều hướng (tự reset khi mở tab), đính kèm file + xem ngay ảnh/thumbnail video-nhạc. **Clipboard đã gộp vào tab Tin nhắn** (nút 📋 trên header) |

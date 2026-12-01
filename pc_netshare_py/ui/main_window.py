@@ -414,6 +414,18 @@ class MainWindow(QMainWindow):
         from ..pages.studio_tools import show_toast
         show_toast("Đã import cài đặt — khởi động lại app để áp dụng")
 
+    def closeEvent(self, event):
+        """Dừng mọi QThread nền trước khi phá hủy widget.
+
+        PySide6 crash (`QThread destroyed while thread is still running`,
+        mã 0xC0000409) nếu người dùng đóng app khi còn thread đang chạy
+        (TTS, tải file, ping monitor, traffic chart...).
+        """
+        from ..pages.media_job import _shutdown_running_jobs
+
+        _shutdown_running_jobs()
+        super().closeEvent(event)
+
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
             event.acceptProposedAction()

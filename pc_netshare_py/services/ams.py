@@ -507,20 +507,98 @@ def translate_srt(src, out, target="vi"):
     return out
 
 
-def tts_offline(text, out, voice="vi-VN-HoaiMyNeural"):
-    """TTS bằng edge-tts (thư viện Python, giọng Việt tự nhiên)."""
+def tts_voices(force=False):
+    """Danh sách giọng edge-tts: [{"short","locale","gender"}]. Có cache để offline."""
+    cache = CONFIG_DIR / "edge_voices.json"
+    if not force and cache.exists():
+        try:
+            data = json.loads(cache.read_text(encoding="utf-8"))
+            if data:
+                return data
+        except Exception:
+            pass
     import asyncio
 
     import edge_tts
 
-    async def synthesize():
-        communicate = edge_tts.Communicate(str(text), voice)
-        await communicate.save(str(out))
+    async def fetch():
+        return await edge_tts.list_voices()
 
-    asyncio.run(synthesize())
+    raw = asyncio.run(fetch())
+    voices = [
+        {
+            "short": v.get("ShortName", ""),
+            "locale": v.get("Locale", ""),
+            "gender": v.get("Gender", ""),
+        }
+        for v in raw
+        if v.get("ShortName")
+    ]
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(voices, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+    return voices
+
+
+def tts_speech(text, out, voice="vi-VN-HoaiMyNeural", rate="+0%",
+               volume="+0%", pitch="+0Hz", progress_cb=None, cancel_cb=None):
+    """TTS bằng edge-tts với kiểm soát tốc độ / âm lượng / cao độ (cường độ).
+
+    Edge hay trả NoAudioReceived ngẫu nhiên (DRM/mạng) nên thử lại vài lần.
+    """
+    import asyncio
+
+    import edge_tts
+
+    if progress_cb:
+        progress_cb(0.15)
+
+    async def synthesize_with_retry():
+        # Retry trong cùng một event loop để khỏi tạo lặp lại loop/socket.
+        last = None
+        for attempt in range(5):
+            if cancel_cb and cancel_cb():
+                raise JobCancelled()
+            if os.path.exists(out):
+                try:
+                    os.remove(out)
+                except OSError:
+                    pass
+            try:
+                communicate = edge_tts.Communicate(
+                    str(text), voice,
+                    rate=rate or "+0%",
+                    volume=volume or "+0%",
+                    pitch=pitch or "+0Hz",
+                )
+                await communicate.save(str(out))
+                if os.path.exists(out) and os.path.getsize(out) > 0:
+                    return
+                last = RuntimeError("file rỗng")
+            except JobCancelled:
+                raise
+            except Exception as exc:  # noqa: BLE001 — Edge hay lỗi ngẫu nhiên
+                last = exc
+            await asyncio.sleep(1.0 + attempt)
+        raise RuntimeError(
+            "Tạo giọng nói thất bại sau 5 lần thử: %s" % last
+        )
+
+    asyncio.run(synthesize_with_retry())
+    if cancel_cb and cancel_cb():
+        raise JobCancelled()
     if not os.path.exists(out) or os.path.getsize(out) == 0:
-        raise RuntimeError("Không tạo được file TTS")
+        raise RuntimeError("Không tạo được file TTS (kiểm tra mạng / text)")
+    if progress_cb:
+        progress_cb(1.0)
     return out
+
+
+def tts_offline(text, out, voice="vi-VN-HoaiMyNeural"):
+    """Giữ tương thích cũ: TTS bằng edge-tts (giọng Việt tự nhiên)."""
+    return tts_speech(text, out, voice=voice)
 
 
 def prompt_enhance(prompt, style="cinematic"):
