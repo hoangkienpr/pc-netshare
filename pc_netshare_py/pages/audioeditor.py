@@ -360,6 +360,17 @@ class AudioEditor(UndoMixin, QWidget):
         )
         pick.clicked.connect(self.choose_source)
         row.addWidget(pick)
+
+        stem_btn = QPushButton("🎙️ Tách Lời/Nhạc AI")
+        stem_btn.setCursor(Qt.PointingHandCursor)
+        stem_btn.setStyleSheet(
+            "QPushButton{background:#1E293B;color:#38BDF8;border:1px solid #0284C7;border-radius:8px;"
+            "padding:8px 14px;font-weight:700;}"
+            "QPushButton:hover{background:#0284C7;color:#FFFFFF;}"
+        )
+        stem_btn.clicked.connect(self._separate_stems_ai)
+        row.addWidget(stem_btn)
+
         layout.addLayout(row)
         return card
 
@@ -1165,3 +1176,49 @@ class AudioEditor(UndoMixin, QWidget):
         if self._job and self._job.isRunning():
             self._job.cancel()
             self.export_status.setText("Đang hủy...")
+
+    # ---------------- AI stem separator ----------------
+    def _separate_stems_ai(self):
+        if not self.src:
+            QMessageBox.warning(self, "Thiếu nguồn", "Hãy chọn 1 file nhạc nguồn trước.")
+            return
+        out_dir = str(Path(self.src).parent / "stems_output")
+        self.export_status.setText("Đang tách lời & nhạc bằng AI...")
+        self.export_status.setStyleSheet("color:#FBBF24; font-size:10px;")
+
+        def run_stem_sep():
+            from ..services.stem_separator import separate_stems
+            return separate_stems(self.src, out_dir, stems_mode="2stem")
+
+        self._job = MediaJob(run_stem_sep)
+        self._job.done.connect(self._stem_sep_done)
+        self._job.error.connect(self._export_error)
+        self._job.start()
+
+    def _stem_sep_done(self, results):
+        self.export_status.setText("Đã tách lời & nhạc thành công!")
+        self.export_status.setStyleSheet("color:#6BFF8F; font-size:10px;")
+        inst = results.get("accompaniment")
+        vocal = results.get("vocals")
+        out_dir = str(Path(self.src).parent / "stems_output")
+
+        msg = QMessageBox(self)
+        msg.setWindowTitle("Tách Lời & Nhạc AI")
+        msg.setText(
+            "Đã tách thành công các track âm thanh:\n"
+            f"• Nhạc nền (Accompaniment): {Path(inst).name if inst else 'N/A'}\n"
+            f"• Giọng hát (Vocals): {Path(vocal).name if vocal else 'N/A'}\n\n"
+            "Bạn muốn chọn track nào làm nguồn âm thanh chính?"
+        )
+        btn_inst = msg.addButton("🎵 Dùng Nhạc nền", QMessageBox.AcceptRole)
+        btn_vocal = msg.addButton("🎙️ Dùng Giọng hát", QMessageBox.AcceptRole)
+        btn_folder = msg.addButton("📁 Mở thư mục", QMessageBox.ActionRole)
+        msg.addButton("Đóng", QMessageBox.RejectRole)
+        msg.exec()
+
+        if msg.clickedButton() == btn_inst and inst:
+            self.load_source(inst)
+        elif msg.clickedButton() == btn_vocal and vocal:
+            self.load_source(vocal)
+        elif msg.clickedButton() == btn_folder:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(out_dir))

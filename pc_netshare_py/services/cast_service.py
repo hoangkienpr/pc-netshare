@@ -797,6 +797,38 @@ class CastManager:
                     self.end_headers()
                     self.wfile.write(body)
                     return
+                elif self.path.startswith("/live/screen.ts"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "video/mp2t")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    from ..services import ams
+                    ffmpeg_exe = ams.ffmpeg_bin()
+                    cmd = [
+                        ffmpeg_exe, "-hide_banner", "-loglevel", "quiet",
+                        "-f", "gdigrab", "-framerate", "30", "-i", "desktop",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+                        "-pix_fmt", "yuv420p", "-f", "mpegts", "-"
+                    ]
+                    proc = subprocess.Popen(
+                        cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+                    )
+                    try:
+                        while True:
+                            chunk = proc.stdout.read(64 * 1024)
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                    except Exception:
+                        pass
+                    finally:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                    return
                 body = b"PC NetShare CastV2 receiver. WebSocket required."
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")

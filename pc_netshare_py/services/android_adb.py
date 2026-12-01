@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import os
 import re
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -51,13 +52,79 @@ class AdbService:
     def find_scrcpy(self) -> str:
         if self._scrcpy and os.path.exists(self._scrcpy):
             return self._scrcpy
+
+        candidates = []
+        # PATH / env
+        which = shutil.which("scrcpy") or shutil.which("scrcpy.exe")
+        if which:
+            candidates.append(which)
+        for key in ("SCRCPY", "SCRCPY_PATH", "SCRCPY_HOME"):
+            value = os.environ.get(key)
+            if not value:
+                continue
+            value = value.strip('"')
+            candidates.append(value)
+            candidates.append(os.path.join(value, "scrcpy.exe"))
+
+        # Cạnh adb / platform-tools
+        adb = self.find_adb()
+        if adb:
+            adb_dir = os.path.dirname(adb)
+            candidates.append(os.path.join(adb_dir, "scrcpy.exe"))
+            candidates.append(os.path.join(os.path.dirname(adb_dir), "scrcpy.exe"))
+
         local = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-        for candidate in (
+        home = os.path.expanduser("~")
+        candidates.extend([
             os.path.join(local, "Programs", "scrcpy", "scrcpy.exe"),
+            os.path.join(local, "scrcpy", "scrcpy.exe"),
+            os.path.join(local, "Microsoft", "WinGet", "Links", "scrcpy.exe"),
             r"C:\scrcpy\scrcpy.exe",
             r"C:\platform-tools\scrcpy.exe",
-        ):
-            if os.path.exists(candidate):
+            os.path.join(home, "Downloads", "scrcpy.exe"),
+            os.path.join(home, "Desktop", "scrcpy.exe"),
+        ])
+
+        # Thư mục scrcpy* phổ biến (scrcpy-win64-vX.Y, v.v.)
+        search_roots = [
+            r"C:\\", home, os.path.join(home, "Downloads"),
+            os.path.join(home, "Desktop"), local, os.path.join(local, "Programs"),
+        ]
+        for root in search_roots:
+            try:
+                if not os.path.isdir(root):
+                    continue
+                for entry in os.listdir(root):
+                    p = os.path.join(root, entry)
+                    # Match trực tiếp file/folder tên có scrcpy
+                    if "scrcpy" in entry.lower():
+                        if os.path.isfile(p) and p.lower().endswith(".exe"):
+                            candidates.append(p)
+                        elif os.path.isdir(p):
+                            candidates.append(os.path.join(p, "scrcpy.exe"))
+                            try:
+                                for sub in os.listdir(p):
+                                    if sub.lower() == "scrcpy.exe":
+                                        candidates.append(os.path.join(p, sub))
+                            except OSError:
+                                pass
+                    # Quét 1 cấp trong Downloads/Desktop/Programs cho thư mục bất kỳ chứa scrcpy.exe
+                    elif root != r"C:\\" and os.path.isdir(p):
+                        maybe = os.path.join(p, "scrcpy.exe")
+                        if os.path.isfile(maybe):
+                            candidates.append(maybe)
+            except OSError:
+                continue
+
+        seen = set()
+        for candidate in candidates:
+            if not candidate:
+                continue
+            norm = os.path.normcase(os.path.normpath(candidate))
+            if norm in seen:
+                continue
+            seen.add(norm)
+            if os.path.isfile(candidate) and candidate.lower().endswith(".exe"):
                 self._scrcpy = candidate
                 return candidate
         return ""
@@ -445,7 +512,7 @@ class AdbService:
     def scrcpy(self, serial, audio=False):
         exe = self.find_scrcpy()
         if not exe:
-            return {"success": False, "error": "Không tìm thấy scrcpy.exe (thử C:\\scrcpy\\scrcpy.exe)"}
+            return {"success": False, "error": "Không tìm thấy scrcpy.exe. Cài scrcpy hoặc đặt scrcpy.exe vào PATH / C:\\scrcpy / cạnh adb."}
         args = [exe, "-s", serial]
         if not audio:
             args.append("--no-audio")
@@ -548,6 +615,59 @@ class AdbService:
             cache_file.write_text(value, encoding="utf-8")
         except OSError:
             pass
+
+    # ---------------- batch APK & App Management ----------------
+    def install_apks_batch(self, serial, apk_paths):
+        results = []
+        for path in apk_paths:
+            res = self.install(serial, path)
+            results.append({"path": path, "name": Path(path).name, **res})
+        return results
+
+    def get_installed_apps(self, serial, filter_type="-3"):
+        cmd = f"pm list packages -f {filter_type}".strip()
+        res = self.shell(serial, cmd, timeout=30)
+        lines = (res.get("output") or "").splitlines()
+        apps = []
+        for line in lines:
+            line = line.strip()
+            if line.startswith("package:"):
+                parts = line[8:].rsplit("=", 1)
+                if len(parts) == 2:
+                    apk_path, pkg = parts
+                    apps.append({
+                        "package": pkg,
+                        "path": apk_path,
+                        "name": pkg.split(".")[-1].capitalize(),
+                    })
+        return apps
+
+    def backup_apk(self, serial, package, save_dir=""):
+        res = self.shell(serial, f"pm path {package}", timeout=20)
+        output = res.get("output") or ""
+        lines = [l.strip() for l in output.splitlines() if l.startswith("package:")]
+        if not lines:
+            return {"success": False, "error": f"Không tìm thấy file APK của {package}"}
+        remote_apk = lines[0][8:].strip()
+        directory = self.resolve_save_dir(save_dir)
+        local_filename = os.path.join(directory, f"{package}.apk")
+        pull_res = self.pull(serial, remote_apk, directory)
+        if pull_res.get("success"):
+            pulled_file = os.path.join(directory, Path(remote_apk).name)
+            if os.path.exists(pulled_file) and pulled_file != local_filename:
+                try:
+                    os.replace(pulled_file, local_filename)
+                except OSError:
+                    local_filename = pulled_file
+            return {"success": True, "savedPath": local_filename, "package": package}
+        return {"success": False, "error": pull_res.get("output") or "Lỗi tải APK về PC"}
+
+    def set_app_state(self, serial, package, enable=True):
+        cmd = f"pm enable {package}" if enable else f"pm disable-user --user 0 {package}"
+        res = self.shell(serial, cmd, timeout=20)
+        output = (res.get("output") or "").lower()
+        ok = "new state" in output or "enabled" in output or "disabled" in output or res.get("success")
+        return {"success": ok, "output": res.get("output") or "", "package": package}
 
 
 ADB = AdbService()

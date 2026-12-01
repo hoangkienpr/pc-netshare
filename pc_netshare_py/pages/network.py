@@ -5,7 +5,7 @@ import re
 from PySide6.QtCore import QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView,
+    QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
     QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QProgressBar,
     QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget,
     QTextEdit, QVBoxLayout, QWidget,
@@ -729,6 +729,36 @@ class NetworkPage(QWidget):
     def _wifi_tab(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
+
+        # Hotspot card
+        hs_card = QFrame()
+        hs_card.setStyleSheet("QFrame{background:#111827;border:1px solid #24304A;border-radius:10px;padding:6px 10px;}")
+        hs_layout = QHBoxLayout(hs_card)
+        hs_title = QLabel("📡 Wi-Fi Hotspot:")
+        hs_title.setStyleSheet("font-weight:700;color:#38BDF8;")
+        hs_layout.addWidget(hs_title)
+
+        self.hs_ssid = QLineEdit("PC_NetShare_Hotspot")
+        self.hs_ssid.setPlaceholderText("SSID")
+        self.hs_ssid.setMaximumWidth(160)
+        hs_layout.addWidget(self.hs_ssid)
+
+        self.hs_pass = QLineEdit("12345678")
+        self.hs_pass.setPlaceholderText("Mật khẩu (>=8 ký tự)")
+        self.hs_pass.setMaximumWidth(140)
+        hs_layout.addWidget(self.hs_pass)
+
+        self.hs_toggle = QPushButton("⚡ Bật Hotspot")
+        self.hs_toggle.setStyleSheet("QPushButton{background:#0284C7;color:#FFF;font-weight:700;border-radius:6px;padding:6px 12px;}")
+        self.hs_toggle.clicked.connect(self._toggle_wifi_hotspot)
+        hs_layout.addWidget(self.hs_toggle)
+
+        self.hs_status = QLabel("Trạng thái: Tắt")
+        self.hs_status.setStyleSheet("color:#94A3B8;font-size:11px;")
+        hs_layout.addWidget(self.hs_status)
+        hs_layout.addStretch(1)
+        layout.addWidget(hs_card)
+
         row = QHBoxLayout()
         scan = QPushButton("Quét Wi-Fi")
         scan.clicked.connect(self._scan_wifi)
@@ -756,6 +786,28 @@ class NetworkPage(QWidget):
         layout.addWidget(self.wifi_table)
         self.wifi_items = []
         return widget
+
+    def _toggle_wifi_hotspot(self):
+        is_on = "Tắt" in self.hs_toggle.text()
+        new_state = not is_on
+        ssid = self.hs_ssid.text().strip() or "PC_NetShare_Hotspot"
+        password = self.hs_pass.text().strip() or "12345678"
+
+        ok, msg = nettools.toggle_hotspot(new_state, ssid, password)
+        if ok:
+            if new_state:
+                self.hs_toggle.setText("⏹ Tắt Hotspot")
+                self.hs_toggle.setStyleSheet("QPushButton{background:#EF4444;color:#FFF;font-weight:700;border-radius:6px;padding:6px 12px;}")
+                self.hs_status.setText(f"Đang phát: {ssid}")
+                self.hs_status.setStyleSheet("color:#34D399;font-weight:600;")
+            else:
+                self.hs_toggle.setText("⚡ Bật Hotspot")
+                self.hs_toggle.setStyleSheet("QPushButton{background:#0284C7;color:#FFF;font-weight:700;border-radius:6px;padding:6px 12px;}")
+                self.hs_status.setText("Trạng thái: Tắt")
+                self.hs_status.setStyleSheet("color:#94A3B8;")
+            self._ok(msg)
+        else:
+            self._warn(msg)
 
     def _scan_wifi(self):
         self._run(system.wifi_networks, self._on_wifi)

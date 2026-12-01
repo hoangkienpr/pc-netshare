@@ -11,6 +11,8 @@ taskkill /F /IM "PC NetShare Python.exe" >nul 2>&1
 ping -n 3 127.0.0.1 >nul
 python -m PyInstaller --noconfirm --clean --onefile --windowed ^
   --name "PC NetShare Python" ^
+  --icon "pc_netshare_py\assets\app.ico" ^
+  --add-data "pc_netshare_py\assets;pc_netshare_py\assets" ^
   main_py.py
 if errorlevel 1 goto :fail
 

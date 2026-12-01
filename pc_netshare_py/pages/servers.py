@@ -297,15 +297,30 @@ class ServersPage(QWidget):
         layout.addLayout(section_row)
         self.section_btn = section
 
-        self.cards_box = QWidget()
-        cards_layout = QVBoxLayout(self.cards_box)
-        cards_layout.setContentsMargins(0, 0, 0, 0)
-        cards_layout.setSpacing(10)
+        # ---- Share center summary ----
+        summary = QFrame()
+        summary.setObjectName("serverCard")
+        summary.setStyleSheet("""
+            QFrame#serverCard { background:#F1EFFB; border-radius:16px; border:none; }
+            QLabel#scInfo { color:#596078; font-size:11px; }
+            QLabel#scTitle { color:#191C2E; font-size:13px; font-weight:700; }
+            QPushButton#scSmall { background:#2563EB; color:#FFFFFF; border:none; border-radius:8px; padding:6px 10px; font-size:11px; }
+            QPushButton#scSmall:hover { background:#1D4ED8; }
+            QComboBox#scCombo { background:#FFFFFF; border:1px solid #D6D3EA; border-radius:8px; padding:4px 6px; color:#191C2E; }
+        """)
+        sum_layout = QVBoxLayout(summary)
+        sum_layout.setContentsMargins(12, 10, 12, 10)
+        sum_layout.setSpacing(6)
+        sum_title = QLabel("Trung tâm chia sẻ")
+        sum_title.setObjectName("scTitle")
+        sum_layout.addWidget(sum_title)
 
-        ip = local_ip()
+        ip_row_top = QHBoxLayout()
+        ip_row_top.addWidget(QLabel("IP ưu tiên:"))
         self.ip_combo = QComboBox()
         self.ip_combo.setObjectName("scCombo")
         self.ip_combo.addItem("Tự động", "")
+        ip = local_ip()
         for address in all_local_ips():
             self.ip_combo.addItem(address, address)
         if ip and ip not in all_local_ips():
@@ -314,7 +329,6 @@ class ServersPage(QWidget):
         try:
             import json
             from ..services.system import CONFIG_FILE
-
             preferred = json.loads(CONFIG_FILE.read_text(encoding="utf-8")).get("preferred_ip", "")
         except Exception:
             pass
@@ -322,6 +336,27 @@ class ServersPage(QWidget):
         if index >= 0 and preferred in all_local_ips():
             self.ip_combo.setCurrentIndex(index)
         self.ip_combo.currentIndexChanged.connect(self._change_ip)
+        ip_row_top.addWidget(self.ip_combo, 1)
+        copy_ip = QPushButton("Copy IP")
+        copy_ip.setObjectName("scSmall")
+        copy_ip.clicked.connect(lambda: QApplication.clipboard().setText(local_ip()))
+        ip_row_top.addWidget(copy_ip)
+        qr_ip = QPushButton("QR HTTP")
+        qr_ip.setObjectName("scSmall")
+        qr_ip.clicked.connect(self._show_share_qr)
+        ip_row_top.addWidget(qr_ip)
+        sum_layout.addLayout(ip_row_top)
+
+        self.share_status = QLabel("")
+        self.share_status.setObjectName("scInfo")
+        self.share_status.setWordWrap(True)
+        sum_layout.addWidget(self.share_status)
+        layout.addWidget(summary)
+
+        self.cards_box = QWidget()
+        cards_layout = QVBoxLayout(self.cards_box)
+        cards_layout.setContentsMargins(0, 0, 0, 0)
+        cards_layout.setSpacing(10)
 
         http_settings = QWidget()
         http_row = QHBoxLayout(http_settings)
@@ -357,12 +392,6 @@ class ServersPage(QWidget):
         elevate.clicked.connect(self._elevate)
         smb_row.addWidget(elevate)
 
-        ip_settings = QWidget()
-        ip_row = QHBoxLayout(ip_settings)
-        ip_row.setContentsMargins(0, 2, 0, 2)
-        ip_row.addWidget(QLabel("IP hiển thị:"))
-        ip_row.addWidget(self.ip_combo, 1)
-
         ftp_settings = QWidget()
         ftp_layout = QVBoxLayout(ftp_settings)
         ftp_layout.setContentsMargins(2, 2, 0, 2)
@@ -394,8 +423,6 @@ class ServersPage(QWidget):
             "#0891B2", "#E4F5F8", f"http://{ip}:8080/mediaserver.xml",
             settings_widget=media_settings,
         )
-
-        self.http_card.settings_area.layout().addWidget(ip_settings)
 
         self.ftp_card.switch.toggled.connect(self._toggle_ftp)
         self.http_card.switch.toggled.connect(self._toggle_http)
@@ -517,6 +544,33 @@ class ServersPage(QWidget):
     def on_show(self):
         self.refresh()
 
+    def _show_share_qr(self):
+        url = f"http://{local_ip()}:{STATE.http.port}"
+        try:
+            import qrcode
+            qr = qrcode.QRCode(border=2, box_size=5)
+            qr.add_data(url)
+            qr.make(fit=True)
+            image = qr.make_image(fill_color="#111827", back_color="white").convert("RGB")
+            width, height = image.size
+            qimage = QImage(image.tobytes(), width, height, QImage.Format_RGB888)
+            dialog = QDialog(self)
+            dialog.setWindowTitle("QR HTTP Share")
+            layout = QVBoxLayout(dialog)
+            pic = QLabel()
+            pic.setPixmap(QPixmap.fromImage(qimage))
+            pic.setAlignment(Qt.AlignCenter)
+            layout.addWidget(pic)
+            cap = QLabel(url)
+            cap.setAlignment(Qt.AlignCenter)
+            cap.setWordWrap(True)
+            cap.setStyleSheet("color:#94A3B8; font-size:10px;")
+            layout.addWidget(cap)
+            dialog.resize(340, 360)
+            dialog.exec()
+        except Exception as exc:
+            QMessageBox.warning(self, "QR", f"Không tạo được QR: {exc}")
+
     def refresh(self):
         info = STATE.status()
         primary = local_ip()
@@ -538,3 +592,10 @@ class ServersPage(QWidget):
             info["smb"], f"Windows net share • {STATE.smb_path}"
         )
         self.media_card.set_running(info["media"], "UPnP ContentDirectory:1")
+        if hasattr(self, "share_status"):
+            self.share_status.setText(
+                f"IP: {primary}  |  HTTP:{STATE.http.port} {'ON' if info['http'] else 'OFF'}"
+                f"  •  FTP:{STATE.ftp.port} {'ON' if info['ftp'] else 'OFF'}"
+                f"  •  SMB {'ON' if info['smb'] else 'OFF'}"
+                f"  •  Media {'ON' if info['media'] else 'OFF'}"
+            )

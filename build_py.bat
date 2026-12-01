@@ -9,6 +9,8 @@ if errorlevel 1 goto :fail
 echo [2/3] Dong goi bang PyInstaller...
 python -m PyInstaller --noconfirm --onedir --windowed ^
   --name "PC NetShare Python" ^
+  --icon "pc_netshare_py\assets\app.ico" ^
+  --add-data "pc_netshare_py\assets;pc_netshare_py\assets" ^
   main_py.py
 if errorlevel 1 goto :fail
 

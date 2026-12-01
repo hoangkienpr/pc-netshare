@@ -1,9 +1,12 @@
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
+import os
+from ctypes import wintypes
+
+from PySide6.QtCore import Qt, QTimer, QPoint, QRect
+from PySide6.QtGui import QColor, QKeySequence, QShortcut, QIcon, QAction
 from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMainWindow, QMessageBox, QPushButton, QStackedWidget, QStatusBar, QTextEdit,
-    QVBoxLayout, QWidget,
+    QVBoxLayout, QWidget, QSizePolicy, QSystemTrayIcon, QMenu, QApplication,
 )
 
 import json
@@ -28,11 +31,19 @@ from .widgets import GlowLabel, IconCircle, SidebarButton
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("PC NetShare — Python Edition")
+        self.setWindowTitle("")
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
+        self.setAttribute(Qt.WA_TranslucentBackground, False)
         self.resize(1320, 860)
         self.setMinimumSize(1080, 700)
+        self._drag_pos = None
+        self._resize_margin = 6
+        self._really_quit = False
+        self._tray = None
 
         central = QWidget()
+        central.setObjectName("centralRoot")
+        central.setStyleSheet("#centralRoot { background: #0B1220; border: 1px solid #24304A; }")
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
@@ -53,19 +64,6 @@ class MainWindow(QMainWindow):
         top_layout.addWidget(badge)
         top_layout.addSpacing(28)
 
-        search = QLineEdit()
-        search.setReadOnly(True)
-        search.setPlaceholderText("⌕   Tìm tool, server hoặc lệnh nhanh…")
-        search.setMaximumWidth(420)
-        search.setStyleSheet("QLineEdit { background:#111827; border-radius:12px; padding:9px 14px; }")
-        top_layout.addWidget(search)
-
-        notify = QPushButton("🔔")
-        notify.setFixedWidth(36)
-        notify.setToolTip("Lịch sử thông báo")
-        notify.clicked.connect(self._show_toasts)
-        top_layout.addWidget(notify)
-
         self.update_btn = QPushButton("⬆ Cập nhật")
         self.update_btn.setStyleSheet(
             "QPushButton{background:#302812;color:#FBBF24;border:1px solid #7A6322;"
@@ -75,11 +73,6 @@ class MainWindow(QMainWindow):
         self.update_btn.setVisible(False)
         top_layout.addWidget(self.update_btn)
 
-        log_btn = QPushButton("📄 Log")
-        log_btn.setToolTip("Xem error_py.log")
-        log_btn.clicked.connect(self._show_log)
-        top_layout.addWidget(log_btn)
-
         top_layout.addStretch(1)
         self.top_ip = QLabel("")
         self.top_ip.setObjectName("muted")
@@ -87,6 +80,29 @@ class MainWindow(QMainWindow):
         self.top_dot = QLabel("●")
         self.top_dot.setStyleSheet("color:#39FF14; font-size:16px;")
         top_layout.addWidget(self.top_dot)
+        top_layout.addSpacing(10)
+
+        winbtn_style = """
+            QPushButton { background: transparent; color: #C4CDDF; border: none; border-radius: 8px; font-size: 14px; font-weight: 700; }
+            QPushButton:hover { background: #1B2438; color: #FFFFFF; }
+        """
+        self.btn_min = QPushButton("—")
+        self.btn_min.setFixedSize(36, 30)
+        self.btn_min.setStyleSheet(winbtn_style)
+        self.btn_min.clicked.connect(self.showMinimized)
+        top_layout.addWidget(self.btn_min)
+        self.btn_max = QPushButton("□")
+        self.btn_max.setFixedSize(36, 30)
+        self.btn_max.setStyleSheet(winbtn_style)
+        self.btn_max.clicked.connect(self._toggle_max_restore)
+        top_layout.addWidget(self.btn_max)
+        self.btn_close = QPushButton("✕")
+        self.btn_close.setFixedSize(36, 30)
+        self.btn_close.setStyleSheet(winbtn_style + "QPushButton:hover { background:#7A1F2B; color:#FFFFFF; }")
+        self.btn_close.clicked.connect(self.close)
+        top_layout.addWidget(self.btn_close)
+
+        self.topbar = top
         root.addWidget(top)
 
         # ---------------------------------------------------------- body
@@ -163,9 +179,28 @@ class MainWindow(QMainWindow):
         root.addLayout(body)
 
         self.status = QStatusBar()
+        self.status.setStyleSheet("QStatusBar{background:#0F1626;border-top:1px solid #24304A;} QStatusBar::item{border:none;}")
         self.setStatusBar(self.status)
-        self.status_label = QLabel("")
-        self.status.addWidget(self.status_label)
+
+        def _mk_footer_btn(text, tip, slot):
+            b = QPushButton(text)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(tip)
+            b.setStyleSheet("QPushButton{background:transparent;color:#A9B4C9;border:none;padding:2px 8px;font-size:11px;} QPushButton:hover{color:#FFFFFF;background:#182134;border-radius:6px;}")
+            b.clicked.connect(slot)
+            return b
+
+        self.ft_http = _mk_footer_btn("HTTP: ●", "Mở tab Servers", lambda: self._goto_page("Servers"))
+        self.ft_ftp = _mk_footer_btn("FTP: ●", "Mở tab Servers", lambda: self._goto_page("Servers"))
+        self.ft_smb = _mk_footer_btn("SMB: ●", "Mở tab Servers", lambda: self._goto_page("Servers"))
+        self.ft_adb = _mk_footer_btn("ADB: ●", "Mở tab ADB WiFi", lambda: self._goto_page("ADB WiFi"))
+        self.ft_cast = _mk_footer_btn("Cast: ●", "Mở tab Screen Cast", lambda: self._goto_page("Screen Cast"))
+        self.ft_clients = _mk_footer_btn("Clients: 0", "Mở tab Clients", lambda: self._goto_page("Clients"))
+        self.ft_ip = QLabel("IP: -")
+        self.ft_ip.setStyleSheet("color:#A9B4C9;padding:2px 8px;font-size:11px;")
+        for w in (self.ft_http, self.ft_ftp, self.ft_smb, self.ft_adb, self.ft_cast, self.ft_clients):
+            self.status.addWidget(w)
+        self.status.addPermanentWidget(self.ft_ip)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._refresh_status)
@@ -177,6 +212,7 @@ class MainWindow(QMainWindow):
         self._update_timer.timeout.connect(self._check_update)
         self._update_timer.start(180000)
         QTimer.singleShot(3000, self._check_update)
+        self._setup_tray()
 
     def _check_update(self):
         try:
@@ -333,7 +369,6 @@ class MainWindow(QMainWindow):
         for index, label in enumerate(self.page_labels):
             commands.append((f"➜ Đi tới {label}", lambda _, idx=index: self.select(idx)))
         commands += [
-            ("🔔 Lịch sử thông báo", self._show_toasts),
             ("💾 Export cài đặt", self._export_settings),
             ("📂 Import cài đặt", self._import_settings),
         ]
@@ -414,6 +449,257 @@ class MainWindow(QMainWindow):
         from ..pages.studio_tools import show_toast
         show_toast("Đã import cài đặt — khởi động lại app để áp dụng")
 
+    def _toggle_max_restore(self):
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+        self._update_max_icon()
+
+    def _update_max_icon(self):
+        if hasattr(self, "btn_max"):
+            self.btn_max.setText("❐" if self.isMaximized() else "□")
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == event.Type.WindowStateChange:
+            self._update_max_icon()
+            if self.isMaximized():
+                screen = self.screen()
+                if screen:
+                    self.setGeometry(screen.availableGeometry())
+            self._drag_pos = None
+
+    def _titlebar_hit(self, pos):
+        tb = getattr(self, "topbar", None)
+        if tb is None:
+            return False
+        if not tb.geometry().contains(pos):
+            return False
+        child = self.childAt(pos)
+        # don't drag when clicking interactive controls
+        while child is not None and child is not tb:
+            if isinstance(child, (QPushButton, QLineEdit, QListWidget)):
+                return False
+            child = child.parentWidget()
+        return True
+
+    def mousePressEvent(self, event):
+        if os.name != "nt":
+            if event.button() == Qt.LeftButton and self._titlebar_hit(event.position().toPoint()):
+                self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if os.name != "nt":
+            if event.buttons() & Qt.LeftButton and self._drag_pos and not self.isMaximized():
+                self.move(event.globalPosition().toPoint() - self._drag_pos)
+                event.accept()
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._drag_pos = None
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if os.name != "nt":
+            if event.button() == Qt.LeftButton and self._titlebar_hit(event.position().toPoint()):
+                self._toggle_max_restore()
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
+
+    def nativeEvent(self, eventType, message):
+        # Windows resize edges + snap for frameless window
+        if os.name == "nt":
+            try:
+                if eventType in ("windows_generic_MSG", "windows_dispatcher_MSG"):
+                    import ctypes
+                    msg = wintypes.MSG.from_address(int(message))
+                    WM_NCHITTEST = 0x0084
+                    if msg.message == WM_NCHITTEST:
+                        x = ctypes.c_short(msg.lParam & 0xFFFF).value
+                        y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
+                        pt = self.mapFromGlobal(QPoint(x, y))
+                        w, h = self.width(), self.height()
+                        m = self._resize_margin
+                        if not self.isMaximized():
+                            left = pt.x() < m
+                            right = pt.x() >= w - m
+                            top = pt.y() < m
+                            bottom = pt.y() >= h - m
+                            if top and left: return True, 13  # HTTOPLEFT
+                            if top and right: return True, 14  # HTTOPRIGHT
+                            if bottom and left: return True, 16  # HTBOTTOMLEFT
+                            if bottom and right: return True, 17  # HTBOTTOMRIGHT
+                            if left: return True, 10  # HTLEFT
+                            if right: return True, 11  # HTRIGHT
+                            if top: return True, 12  # HTTOP
+                            if bottom: return True, 15  # HTBOTTOM
+                        if self._titlebar_hit(pt):
+                            # HTCAPTION enables native drag + Windows snap
+                            child = self.childAt(pt)
+                            while child is not None and child is not getattr(self, "topbar", None):
+                                if isinstance(child, (QPushButton, QLineEdit, QListWidget)):
+                                    break
+                                child = child.parentWidget()
+                            else:
+                                return True, 2  # HTCAPTION
+            except Exception:
+                pass
+        return super().nativeEvent(eventType, message)
+
+    # ---------------- system tray ----------------
+    def _ui_settings_path(self):
+        return CONFIG_DIR / "ui_settings.json"
+
+    def _load_ui_settings(self):
+        try:
+            return json.loads(self._ui_settings_path().read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def _save_ui_settings(self, data):
+        try:
+            self._ui_settings_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _minimize_to_tray_enabled(self):
+        return bool(self._load_ui_settings().get("minimize_to_tray", True))
+
+    def _set_minimize_to_tray(self, enabled):
+        data = self._load_ui_settings()
+        data["minimize_to_tray"] = bool(enabled)
+        self._save_ui_settings(data)
+
+    def _setup_tray(self):
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        icon = self.windowIcon()
+        if icon.isNull():
+            icon = QApplication.instance().windowIcon()
+        tray = QSystemTrayIcon(icon, self)
+        tray.setToolTip("PC NetShare")
+        menu = QMenu(self)
+
+        act_show = QAction("Mở PC NetShare", self)
+        act_show.triggered.connect(self._tray_show)
+        menu.addAction(act_show)
+        menu.addSeparator()
+
+        self._tray_act_http = QAction("HTTP server", self, checkable=True)
+        self._tray_act_http.triggered.connect(self._tray_toggle_http)
+        menu.addAction(self._tray_act_http)
+        self._tray_act_ftp = QAction("FTP server", self, checkable=True)
+        self._tray_act_ftp.triggered.connect(self._tray_toggle_ftp)
+        menu.addAction(self._tray_act_ftp)
+        self._tray_act_smb = QAction("SMB share", self, checkable=True)
+        self._tray_act_smb.triggered.connect(self._tray_toggle_smb)
+        menu.addAction(self._tray_act_smb)
+        self._tray_act_cast = QAction("Cast receiver", self, checkable=True)
+        self._tray_act_cast.triggered.connect(self._tray_toggle_cast)
+        menu.addAction(self._tray_act_cast)
+        menu.addSeparator()
+
+        self._tray_act_min = QAction("Thu nhỏ vào tray khi đóng", self, checkable=True)
+        self._tray_act_min.setChecked(self._minimize_to_tray_enabled())
+        self._tray_act_min.toggled.connect(self._set_minimize_to_tray)
+        menu.addAction(self._tray_act_min)
+        menu.addSeparator()
+
+        act_quit = QAction("Thoát hẳn", self)
+        act_quit.triggered.connect(self._quit_from_tray)
+        menu.addAction(act_quit)
+
+        menu.aboutToShow.connect(self._sync_tray_actions)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._tray_activated)
+        tray.show()
+        self._tray = tray
+
+    def _tray_show(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _tray_activated(self, reason):
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            if self.isVisible():
+                self.hide()
+            else:
+                self._tray_show()
+
+    def _sync_tray_actions(self):
+        try:
+            st = STATE.status()
+            self._tray_act_http.setChecked(bool(st.get("http")))
+            self._tray_act_ftp.setChecked(bool(st.get("ftp")))
+            self._tray_act_smb.setChecked(bool(st.get("smb")))
+        except Exception:
+            pass
+        try:
+            from ..services.cast_service import CAST
+            self._tray_act_cast.setChecked(bool(getattr(CAST, "started", False)))
+        except Exception:
+            pass
+        if hasattr(self, "_tray_act_min"):
+            self._tray_act_min.setChecked(self._minimize_to_tray_enabled())
+
+    def _tray_toggle_http(self, checked):
+        try:
+            if checked:
+                STATE.http.start()
+            else:
+                STATE.http.stop()
+        except Exception:
+            pass
+        self._refresh_status()
+
+    def _tray_toggle_ftp(self, checked):
+        try:
+            if checked:
+                STATE.ftp.start()
+            else:
+                STATE.ftp.stop()
+        except Exception:
+            pass
+        self._refresh_status()
+
+    def _tray_toggle_smb(self, checked):
+        try:
+            if checked:
+                if hasattr(STATE, "start_smb"):
+                    STATE.start_smb()
+                elif hasattr(STATE, "smb_start"):
+                    STATE.smb_start()
+            else:
+                if hasattr(STATE, "stop_smb"):
+                    STATE.stop_smb()
+                elif hasattr(STATE, "smb_stop"):
+                    STATE.smb_stop()
+        except Exception:
+            pass
+        self._refresh_status()
+
+    def _tray_toggle_cast(self, checked):
+        try:
+            from ..services.cast_service import CAST
+            if checked:
+                CAST.start()
+            else:
+                CAST.stop()
+        except Exception:
+            pass
+        self._refresh_status()
+
+    def _quit_from_tray(self):
+        self._really_quit = True
+        self.close()
+
     def closeEvent(self, event):
         """Dừng mọi QThread nền trước khi phá hủy widget.
 
@@ -421,9 +707,23 @@ class MainWindow(QMainWindow):
         mã 0xC0000409) nếu người dùng đóng app khi còn thread đang chạy
         (TTS, tải file, ping monitor, traffic chart...).
         """
+        if not self._really_quit and self._minimize_to_tray_enabled() and getattr(self, "_tray", None) is not None:
+            event.ignore()
+            self.hide()
+            try:
+                self._tray.showMessage("PC NetShare", "Ứng dụng vẫn đang chạy trong khay hệ thống.", QSystemTrayIcon.MessageIcon.Information, 2000)
+            except Exception:
+                pass
+            return
+
         from ..pages.media_job import _shutdown_running_jobs
 
         _shutdown_running_jobs()
+        try:
+            if getattr(self, "_tray", None) is not None:
+                self._tray.hide()
+        except Exception:
+            pass
         super().closeEvent(event)
 
     def dragEnterEvent(self, event):
@@ -454,6 +754,12 @@ class MainWindow(QMainWindow):
         if page is not None and hasattr(page, "on_show"):
             page.on_show()
 
+    def _goto_page(self, label):
+        for i, name in enumerate(self.page_labels):
+            if name == label:
+                self.select(i)
+                return
+
     def _refresh_status(self):
         info = STATE.status()
         admin = info["admin"]
@@ -478,10 +784,59 @@ class MainWindow(QMainWindow):
         if self.side_status.text() != side_text:
             self.side_status.setText(side_text)
 
-        status_text = (
-            f"● Backend {'Online' if info['http'] or info['smb'] else 'Ready'}   "
-            f"•   IP LAN: {info['ip']}   •   {info['httpUrl']}   •   "
-            f"{'Quyền Admin' if admin else 'Quyền thường'}"
-        )
-        if self.status_label.text() != status_text:
-            self.status_label.setText(status_text)
+        # Footer status
+        def _set_btn(btn, name, ok, extra=""):
+            color = "#39FF14" if ok else "#FF8B98"
+            txt = f"{name}: {'●' if ok else '○'}{extra}"
+            if btn.text() != txt:
+                btn.setText(txt)
+            style = f"QPushButton{{background:transparent;color:{color};border:none;padding:2px 8px;font-size:11px;}} QPushButton:hover{{color:#FFFFFF;background:#182134;border-radius:6px;}}"
+            if btn.styleSheet() != style:
+                btn.setStyleSheet(style)
+
+        _set_btn(self.ft_http, "HTTP", bool(info.get("http")))
+        _set_btn(self.ft_ftp, "FTP", bool(info.get("ftp")))
+        _set_btn(self.ft_smb, "SMB", bool(info.get("smb")))
+
+        # ADB (cheap: read cached devices from adb page)
+        adb_ok = False
+        try:
+            adb_page = None
+            for i, name in enumerate(self.page_labels):
+                if name == "ADB WiFi":
+                    adb_page = self.stack.widget(i)
+                    break
+            devs = getattr(adb_page, "devices", None) if adb_page else None
+            if isinstance(devs, list):
+                adb_ok = any(str(d.get("state", "")).lower() == "device" for d in devs)
+        except Exception:
+            pass
+        _set_btn(self.ft_adb, "ADB", adb_ok)
+
+        # Cast
+        cast_ok = False
+        cast_clients = 0
+        try:
+            from ..services.cast_service import CAST
+            cast_ok = bool(getattr(CAST, "started", False))
+            cast_clients = int(getattr(CAST, "clients", 0) or 0)
+        except Exception:
+            pass
+        _set_btn(self.ft_cast, "Cast", cast_ok, f" {cast_clients}" if cast_ok and cast_clients else "")
+
+        # Clients count (FTP+Cast best-effort)
+        ftp_clients = 0
+        try:
+            srv = getattr(STATE.ftp, "_server", None)
+            if srv is not None and hasattr(srv, "ip_map"):
+                ftp_clients = len(getattr(srv, "ip_map") or {})
+        except Exception:
+            pass
+        total_clients = ftp_clients + cast_clients
+        c_txt = f"Clients: {total_clients}"
+        if self.ft_clients.text() != c_txt:
+            self.ft_clients.setText(c_txt)
+
+        ip_txt = f"IP: {info.get('ip', '-')}"
+        if self.ft_ip.text() != ip_txt:
+            self.ft_ip.setText(ip_txt)

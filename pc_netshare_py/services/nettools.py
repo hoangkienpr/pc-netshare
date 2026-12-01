@@ -286,3 +286,56 @@ def upload_speed(url: str, megabytes: int = 2) -> tuple:
     with urlopen(request, timeout=30) as response:
         response.read()
     return len(payload) / (1024 * 1024), max(0.001, time.time() - start)
+
+
+def get_hotspot_status() -> dict:
+    """Lấy trạng thái Mobile Hotspot trên Windows."""
+    if os.name != "nt":
+        return {"active": False, "ssid": "", "error": "Chỉ hỗ trợ Windows"}
+    try:
+        out = run(["netsh", "wlan", "show", "hostednetwork"], timeout=5)
+        status_match = re.search(r"Status\s*:\s*(\w+)", out, re.I)
+        ssid_match = re.search(r"SSID name\s*:\s*\"([^\"]+)\"", out, re.I)
+        clients_match = re.search(r"Number of clients\s*:\s*(\d+)", out, re.I)
+        active = (status_match.group(1).lower() in ("started", "running")) if status_match else False
+        ssid = ssid_match.group(1) if ssid_match else "PC_NetShare_Hotspot"
+        clients = int(clients_match.group(1)) if clients_match else 0
+        return {"active": active, "ssid": ssid, "clients": clients, "ok": True}
+    except Exception as exc:
+        return {"active": False, "ssid": "PC_NetShare_Hotspot", "clients": 0, "ok": False, "error": str(exc)}
+
+
+def toggle_hotspot(enable: bool, ssid: str = "PC_NetShare_Hotspot", password: str = "12345678") -> tuple[bool, str]:
+    """Bật/Tắt Mobile Hotspot trên Windows."""
+    if os.name != "nt":
+        return False, "Chỉ hỗ trợ hệ điều hành Windows."
+    try:
+        if enable:
+            if len(password) < 8:
+                return False, "Mật khẩu Wi-Fi phải có ít nhất 8 ký tự."
+            run(["netsh", "wlan", "set", "hostednetwork", f"mode=allow", f"ssid={ssid}", f"key={password}"], timeout=6)
+            out = run(["netsh", "wlan", "start", "hostednetwork"], timeout=8)
+            if "started" in out.lower() or "đã khởi động" in out.lower():
+                return True, f"Đã bật Wi-Fi Hotspot: {ssid}"
+            ps_script = (
+                "[Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime];"
+                "[Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager,Windows.Networking.NetworkOperators,ContentType=WindowsRuntime];"
+                "$profile = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile();"
+                "$manager = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($profile);"
+                "AsyncNoResult($manager.StartTetheringAsync())"
+            )
+            run(["powershell", "-Command", ps_script], timeout=10)
+            return True, f"Đã bật Wi-Fi Hotspot: {ssid}"
+        else:
+            run(["netsh", "wlan", "stop", "hostednetwork"], timeout=6)
+            ps_script = (
+                "[Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime];"
+                "[Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager,Windows.Networking.NetworkOperators,ContentType=WindowsRuntime];"
+                "$profile = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile();"
+                "$manager = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($profile);"
+                "AsyncNoResult($manager.StopTetheringAsync())"
+            )
+            run(["powershell", "-Command", ps_script], timeout=10)
+            return True, "Đã tắt Wi-Fi Hotspot."
+    except Exception as exc:
+        return False, f"Lỗi điều khiển Hotspot: {str(exc)}"

@@ -12,6 +12,22 @@
 .swiftpm/
 migrate_working_dir/
 
+# Python / PyInstaller
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.venv/
+build/
+dist/
+*.spec
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
 # IntelliJ related
 *.iml
 *.ipr

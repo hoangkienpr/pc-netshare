@@ -8,11 +8,11 @@ from pathlib import Path
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QPixmap, QTextCursor
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
-    QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
-    QScrollArea, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+    QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
+    QScrollArea, QStackedWidget, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from ..services.android_adb import ADB
@@ -170,16 +170,21 @@ class AdbPage(QWidget):
         card.setStyleSheet("""
             QFrame#adbCard { background:#101725; border:1px solid #24304A; border-radius:12px; }
             QLabel { color:#A9B4C9; font-size:11px; }
+            QLabel#muted { color:#8E9AB5; font-size:10px; }
             QLineEdit, QComboBox { background:#0C1220; border:1px solid #2A3349;
                 border-radius:8px; padding:6px 9px; color:#E9ECF5; font-size:11px; }
             QPushButton { background:#182134; border:1px solid #2F3B57; border-radius:8px;
                 padding:6px 10px; font-size:11px; color:#C4CDDF; }
             QPushButton:hover { border-color:#34D399; color:#34D399; }
             QPushButton#primary { background:#34D399; color:#04140D; border:none; font-weight:700; }
+            QPushButton#segment { background:#121B2D; border:1px solid #283650; border-radius:8px;
+                padding:6px 12px; font-size:11px; color:#9FB0CC; }
+            QPushButton#segment:checked { background:#173B32; border-color:#34D399; color:#34D399; font-weight:700; }
+            QFrame#panel { background:#0D1524; border:1px solid #22314A; border-radius:10px; }
         """)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(12, 9, 12, 9)
-        layout.setSpacing(7)
+        layout.setSpacing(8)
 
         head = QHBoxLayout()
         title = QLabel("ADB WIFI — KẾT NỐI")
@@ -187,52 +192,143 @@ class AdbPage(QWidget):
         head.addWidget(title)
         head.addStretch(1)
         self.adb_info = QLabel("Đang kiểm tra adb…")
-        self.adb_info.setStyleSheet("color:#8E9AB5; font-size:11px;")
+        self.adb_info.setObjectName("muted")
         head.addWidget(self.adb_info)
         layout.addLayout(head)
 
-        row = QHBoxLayout()
-        self.host = QLineEdit("192.168.1.50")
-        self.host.setPlaceholderText("IP điện thoại")
-        row.addWidget(self.host, 2)
-        self.port = QLineEdit("5555")
-        self.port.setMaximumWidth(70)
-        row.addWidget(self.port)
-        self.pair_port = QLineEdit("4444")
-        self.pair_port.setMaximumWidth(70)
-        row.addWidget(self.pair_port)
-        self.pair_code = QLineEdit("")
-        self.pair_code.setPlaceholderText("Mã ghép đôi")
-        row.addWidget(self.pair_code, 1)
-        layout.addLayout(row)
+        # Thanh thiết bị: luôn hiển thị, tách khỏi form ghép nối.
+        dev_row = QHBoxLayout()
+        dev_row.setSpacing(6)
+        dev_row.addWidget(QLabel("Thiết bị"))
+        self.device_combo = QComboBox()
+        self.device_combo.currentIndexChanged.connect(self._device_changed)
+        dev_row.addWidget(self.device_combo, 1)
+        scan_btn = QPushButton("🔍 Quét")
+        scan_btn.setToolTip("Quét thiết bị ADB WiFi (mDNS/LAN)")
+        scan_btn.clicked.connect(self.scan_devices)
+        dev_row.addWidget(scan_btn)
+        disconnect = QPushButton("Ngắt")
+        disconnect.clicked.connect(self.disconnect_device)
+        dev_row.addWidget(disconnect)
+        self.device_meta = QLabel("Chưa có thiết bị")
+        self.device_meta.setObjectName("muted")
+        dev_row.addWidget(self.device_meta)
+        layout.addLayout(dev_row)
 
-        row2 = QHBoxLayout()
+        # Đích kết nối dùng chung (kết nối nhanh / ghép đôi thủ công đều dùng IP).
+        target_row = QHBoxLayout()
+        target_row.setSpacing(6)
+        target_row.addWidget(QLabel("IP"))
+        self.host = QLineEdit("192.168.1.50")
+        self.host.setPlaceholderText("IP điện thoại, vd 192.168.1.50")
+        target_row.addWidget(self.host, 2)
+        target_row.addWidget(QLabel("Port"))
+        self.port = QLineEdit("5555")
+        self.port.setMaximumWidth(80)
+        self.port.setPlaceholderText("5555")
+        target_row.addWidget(self.port)
+        connect_btn = QPushButton("→ Kết nối WiFi")
+        connect_btn.setObjectName("primary")
+        connect_btn.clicked.connect(self.connect_device)
+        target_row.addWidget(connect_btn)
+        layout.addLayout(target_row)
+
+        # Segmented tabs gọn cho từng luồng.
+        seg_row = QHBoxLayout()
+        seg_row.setSpacing(6)
+        self._adb_segments = QButtonGroup(self)
+        self._adb_segments.setExclusive(True)
+        segment_defs = [
+            ("Kết nối", 0),
+            ("Ghép đôi QR", 1),
+            ("Ghép đôi thủ công", 2),
+            ("Nâng cao", 3),
+        ]
+        for text, idx in segment_defs:
+            btn = QPushButton(text)
+            btn.setObjectName("segment")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            self._adb_segments.addButton(btn, idx)
+            seg_row.addWidget(btn)
+            if idx == 0:
+                btn.setChecked(True)
+        seg_row.addStretch(1)
+        layout.addLayout(seg_row)
+
+        self._adb_stack = QStackedWidget()
+        self._adb_stack.setContentsMargins(0, 0, 0, 0)
+        self._adb_stack.addWidget(self._adb_connect_panel())
+        self._adb_stack.addWidget(self._adb_qr_panel())
+        self._adb_stack.addWidget(self._adb_manual_pair_panel())
+        self._adb_stack.addWidget(self._adb_advanced_panel())
+        self._adb_segments.idClicked.connect(self._adb_stack.setCurrentIndex)
+        layout.addWidget(self._adb_stack)
+        return card
+
+    def _adb_panel(self):
+        panel = QFrame()
+        panel.setObjectName("panel")
+        lay = QHBoxLayout(panel)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(8)
+        return panel, lay
+
+    def _adb_connect_panel(self):
+        panel, lay = self._adb_panel()
+        hint = QLabel("Thiết bị đã ghép đôi: nhập IP + Port ở hàng trên rồi bấm Kết nối WiFi.")
+        hint.setObjectName("muted")
+        lay.addWidget(hint, 1)
+        return panel
+
+    def _adb_qr_panel(self):
+        panel, lay = self._adb_panel()
+        hint = QLabel(
+            "Android 11+: Cài đặt → Tùy chọn nhà phát triển → Gỡ lỗi không dây → "
+            "Ghép đôi bằng mã QR. PC sẽ tự tạo QR và tự bắt ghép đôi."
+        )
+        hint.setWordWrap(True)
+        hint.setObjectName("muted")
+        lay.addWidget(hint, 1)
+        btn = QPushButton("🔲 Mở QR ghép đôi")
+        btn.setObjectName("primary")
+        btn.clicked.connect(self._pair_qr)
+        lay.addWidget(btn)
+        return panel
+
+    def _adb_manual_pair_panel(self):
+        panel, lay = self._adb_panel()
+        lay.addWidget(QLabel("Pair port"))
+        self.pair_port = QLineEdit("4444")
+        self.pair_port.setMaximumWidth(90)
+        self.pair_port.setPlaceholderText("4444")
+        lay.addWidget(self.pair_port)
+        lay.addWidget(QLabel("Mã"))
+        self.pair_code = QLineEdit("")
+        self.pair_code.setPlaceholderText("Mã ghép đôi 6 số")
+        self.pair_code.setMinimumWidth(160)
+        lay.addWidget(self.pair_code, 1)
+        btn = QPushButton("🔐 Ghép đôi")
+        btn.setObjectName("primary")
+        btn.clicked.connect(self.pair_device)
+        lay.addWidget(btn)
+        return panel
+
+    def _adb_advanced_panel(self):
+        panel, lay = self._adb_panel()
+        hint = QLabel("Tác vụ ít dùng / cần cáp USB hoặc ADB server:")
+        hint.setObjectName("muted")
+        lay.addWidget(hint)
         for text, callback in (
-            ("🔍 Quét thiết bị", self.scan_devices),
-            ("🔗 Kết nối WiFi", self.connect_device),
-            ("🔐 Ghép đôi", self.pair_device),
-            ("🔲 QR ghép đôi", self._pair_qr),
             ("▶ Start server", lambda: self._simple(ADB.server, "start")),
             ("⏹ Stop server", lambda: self._simple(ADB.server, "stop")),
             ("📱 TCP/IP 5555", lambda: self._simple(ADB.tcpip, 5555)),
         ):
             button = QPushButton(text)
             button.clicked.connect(callback)
-            row2.addWidget(button)
-        layout.addLayout(row2)
-
-        row3 = QHBoxLayout()
-        row3.addWidget(QLabel("Thiết bị"))
-        self.device_combo = QComboBox()
-        self.device_combo.currentIndexChanged.connect(self._device_changed)
-        row3.addWidget(self.device_combo, 1)
-        disconnect = QPushButton("Ngắt kết nối")
-        disconnect.clicked.connect(self.disconnect_device)
-        row3.addWidget(disconnect)
-        self.device_meta = QLabel("Chưa có thiết bị")
-        row3.addWidget(self.device_meta)
-        layout.addLayout(row3)
-        return card
+            lay.addWidget(button)
+        lay.addStretch(1)
+        return panel
 
     def refresh_status(self):
         status = ADB.status()
@@ -287,22 +383,146 @@ class AdbPage(QWidget):
 
     def _pair_qr(self):
         from .studio_tools import qr_pixmap
+        import secrets
 
-        host = self.host.text().strip()
-        if not host:
-            show_toast("Nhập IP trước", "#FBBF24")
+        status = ADB.status()
+        if not status.get("adb"):
+            show_toast("Chưa tìm thấy adb. Kiểm tra ADB trong máy.", "#FF6B7A")
             return
-        payload = f"ADB pair {host}:{self.pair_port.text() or '4444'} {self.pair_code.text()}"
-        window = QWidget(self)
-        window.setWindowTitle("QR ghép đôi ADB")
-        layout = QVBoxLayout(window)
-        label = QLabel()
-        label.setPixmap(qr_pixmap(payload, 10))
-        label.setAlignment(Qt.AlignCenter)
-        layout.addWidget(label)
-        layout.addWidget(QLabel(payload[:80]))
-        window.resize(420, 480)
-        window.show()
+
+        # Định dạng QR mà Android Wireless Debugging ("Ghép đôi bằng mã QR") chấp nhận.
+        # S = tên dịch vụ, P = mã 6 chữ số. Điện thoại quảng bá _adb-tls-pairing._tcp qua mDNS.
+        service = f"pcnetshare-{secrets.token_hex(4)}"
+        password = f"{secrets.randbelow(1_000_000):06d}"
+        payload = f"WIFI:T:ADB;S:{service};P:{password};;"
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Ghép đôi ADB bằng mã QR")
+        dialog.setMinimumWidth(460)
+        layout = QVBoxLayout(dialog)
+        layout.setSpacing(10)
+
+        hint = QLabel(
+            "Điện thoại: Cài đặt → Tùy chọn nhà phát triển → Gỡ lỗi qua Wi-Fi → "
+            "Ghép đôi thiết bị bằng mã QR, rồi quét mã này."
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#B9C4DA; font-size:12px;")
+        layout.addWidget(hint)
+
+        qr_label = QLabel()
+        qr_label.setPixmap(qr_pixmap(payload, 10))
+        qr_label.setAlignment(Qt.AlignCenter)
+        layout.addWidget(qr_label)
+
+        info = QLabel(f"Dịch vụ: {service}  ·  Mã: {password}")
+        info.setAlignment(Qt.AlignCenter)
+        info.setStyleSheet("color:#8E9AB5; font-size:11px;")
+        layout.addWidget(info)
+
+        status_label = QLabel("Đang chờ điện thoại quét mã…")
+        status_label.setWordWrap(True)
+        status_label.setAlignment(Qt.AlignCenter)
+        status_label.setStyleSheet("color:#FBBF24; font-size:12px; font-weight:600;")
+        layout.addWidget(status_label)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        close_btn = QPushButton("Đóng")
+        close_btn.setObjectName("ghost")
+        close_btn.clicked.connect(dialog.close)
+        btn_row.addWidget(close_btn)
+        layout.addLayout(btn_row)
+
+        state = {"busy": False, "done": False}
+
+        def poll():
+            if state["busy"] or state["done"] or not dialog.isVisible():
+                return
+            state["busy"] = True
+            job = MediaJob(ADB.scan)
+
+            def on_done(result):
+                state["busy"] = False
+                if state["done"] or not dialog.isVisible():
+                    return
+                services = result.get("services", []) if isinstance(result, dict) else []
+                # Tìm dịch vụ ghép đôi theo tên hoặc bất kỳ _adb-tls-pairing.
+                pair_svc = None
+                for svc in services:
+                    stype = str(svc.get("type", "")).lower()
+                    sname = str(svc.get("name", ""))
+                    if "_adb-tls-pairing" in stype or sname == service:
+                        pair_svc = svc
+                        break
+                if pair_svc is None:
+                    for svc in services:
+                        if "_adb-tls-pairing" in str(svc.get("type", "")).lower():
+                            pair_svc = svc
+                            break
+                if pair_svc is None:
+                    return
+                endpoint = str(pair_svc.get("endpoint") or "")
+                if not endpoint:
+                    return
+                status_label.setText(f"Thấy {endpoint}, đang ghép đôi…")
+                state["busy"] = True
+                pair_job = MediaJob(ADB.pair, pair_svc.get("host", ""), pair_svc.get("port", 0), password)
+
+                def on_paired(res):
+                    state["busy"] = False
+                    if isinstance(res, dict) and res.get("success"):
+                        state["done"] = True
+                        status_label.setStyleSheet("color:#34D399; font-size:12px; font-weight:600;")
+                        status_label.setText("Ghép đôi thành công! Đang kết nối…")
+                        show_toast("Ghép đôi ADB thành công")
+                        # Thử kết nối tới dịch vụ _adb-tls-connect nếu có.
+                        connect_ep = None
+                        for svc in services:
+                            stype = str(svc.get("type", "")).lower()
+                            if "_adb-tls-connect" in stype:
+                                connect_ep = str(svc.get("endpoint") or "")
+                                break
+                        if connect_ep and ":" in connect_ep:
+                            h, p = connect_ep.rsplit(":", 1)
+                            self.host.setText(h)
+                            try:
+                                self.port.setText(str(int(p)))
+                            except ValueError:
+                                pass
+                            self._call(ADB.connect, h, int(p) if p.isdigit() else 5555)
+                        self.refresh_status()
+                        QTimer.singleShot(900, dialog.accept)
+                    else:
+                        msg = (res.get("error") or res.get("message") or "Lỗi") if isinstance(res, dict) else str(res)
+                        status_label.setStyleSheet("color:#FF6B7A; font-size:12px; font-weight:600;")
+                        status_label.setText(f"Ghép đôi thất bại: {msg[:120]}")
+
+                def on_pair_err(err):
+                    state["busy"] = False
+                    status_label.setStyleSheet("color:#FF6B7A; font-size:12px; font-weight:600;")
+                    status_label.setText(f"Lỗi ghép đôi: {str(err)[:120]}")
+
+                pair_job.done.connect(on_paired)
+                pair_job.error.connect(on_pair_err)
+                pair_job.start()
+
+            def on_err(err):
+                state["busy"] = False
+                if not state["done"] and dialog.isVisible():
+                    status_label.setText(f"Lỗi quét: {str(err)[:100]}")
+
+            job.done.connect(on_done)
+            job.error.connect(on_err)
+            job.start()
+
+        timer = QTimer(dialog)
+        timer.setInterval(2500)
+        timer.timeout.connect(poll)
+        dialog.finished.connect(lambda *_: timer.stop())
+        timer.start()
+        QTimer.singleShot(400, poll)
+        dialog.exec()
 
     def disconnect_device(self):
         if self.serial:
@@ -516,7 +736,7 @@ class AdbPage(QWidget):
             return
         exe = ADB.find_scrcpy()
         if not exe:
-            show_toast("Không tìm thấy scrcpy.exe (C:\\scrcpy\\scrcpy.exe)", "#FF8B98")
+            show_toast("Không tìm thấy scrcpy.exe. Cài scrcpy hoặc đặt scrcpy.exe vào PATH / C:\\scrcpy / cạnh adb.", "#FF8B98")
             return
         title = "PCNetShareScrcpy"
         args = [exe, "-s", self.serial, "--window-title", title, "--no-audio"]
@@ -616,6 +836,19 @@ class AdbPage(QWidget):
         layout = QVBoxLayout(widget)
         layout.setContentsMargins(6, 8, 6, 8)
         layout.setSpacing(6)
+
+        row_top = QHBoxLayout()
+        batch_install = QPushButton("📦 Cài đặt APK hàng loạt")
+        batch_install.setStyleSheet("background:#0284C7;color:#FFF;font-weight:700;")
+        batch_install.clicked.connect(self._batch_install_apk)
+        row_top.addWidget(batch_install)
+
+        backup_btn = QPushButton("📥 Backup APK về PC")
+        backup_btn.clicked.connect(self._backup_selected_apk)
+        row_top.addWidget(backup_btn)
+        row_top.addStretch(1)
+        layout.addLayout(row_top)
+
         row = QHBoxLayout()
         self.app_filter = QLineEdit()
         self.app_filter.setPlaceholderText("Lọc package…")
@@ -634,8 +867,8 @@ class AdbPage(QWidget):
             ("Mở", "monkey -p {pkg} -c android.intent.category.LAUNCHER 1"),
             ("Dừng", "am force-stop {pkg}"),
             ("Xóa data", "pm clear {pkg}"),
-            ("Tắt", "pm disable-user --user 0 {pkg}"),
-            ("Bật", "pm enable {pkg}"),
+            ("❄️ Đóng băng", "pm disable-user --user 0 {pkg}"),
+            ("🔥 Mở lại", "pm enable {pkg}"),
             ("Gỡ", "pm uninstall -k --user 0 {pkg}"),
         ):
             button = QPushButton(text)
@@ -643,6 +876,36 @@ class AdbPage(QWidget):
             row2.addWidget(button)
         layout.addLayout(row2)
         return widget
+
+    def _batch_install_apk(self):
+        if not self.serial:
+            show_toast("Vui lòng kết nối thiết bị ADB trước", "#FBBF24")
+            return
+        files, _ = QFileDialog.getOpenFileNames(self, "Chọn các file APK để cài đặt hàng loạt", "", "APK Files (*.apk)")
+        if not files:
+            return
+        show_toast(f"Đang cài đặt {len(files)} file APK...")
+
+        def run_batch():
+            return ADB.install_apks_batch(self.serial, files)
+
+        self._job = MediaJob(run_batch)
+        self._job.done.connect(lambda results: show_toast(f"Đã hoàn thành cài đặt {len(results)} APK!"))
+        self._job.start()
+
+    def _backup_selected_apk(self):
+        item = self.app_list.currentItem()
+        if not item or not self.serial:
+            show_toast("Vui lòng chọn 1 ứng dụng trong danh sách", "#FBBF24")
+            return
+        package = item.text()
+        directory = QFileDialog.getExistingDirectory(self, "Chọn thư mục lưu file APK")
+        if not directory:
+            return
+        show_toast(f"Đang sao lưu APK {package}...")
+        self._job = MediaJob(ADB.backup_apk, self.serial, package, directory)
+        self._job.done.connect(lambda res: show_toast("Đã lưu: " + Path(res.get("savedPath", "")).name if res.get("success") else "Lỗi sao lưu"))
+        self._job.start()
 
     def _app_menu(self, position):
         item = self.app_list.itemAt(position)
@@ -932,5 +1195,5 @@ class AdbPage(QWidget):
         self._log(output)
 
     def _log(self, text):
-        self._result_edit.append(text)
-        self._result_edit.moveCursor(self._result_edit.cursor().End)
+        self._result_edit.append(str(text))
+        self._result_edit.moveCursor(QTextCursor.MoveOperation.End)

@@ -284,9 +284,14 @@ class ExplorerTab(QWidget):
         root.setContentsMargins(8, 6, 8, 6)
         root.setSpacing(8)
 
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
         heading = QLabel(title)
         heading.setObjectName("title")
-        root.addWidget(heading)
+        title_row.addWidget(heading)
+        title_row.addStretch(1)
+        self.title_row = title_row
+        root.addLayout(title_row)
 
         self.conn_card = QFrame()
         self.conn_card.setObjectName("card")
@@ -295,10 +300,7 @@ class ExplorerTab(QWidget):
         self.conn_layout.setSpacing(8)
         self.conn_row1 = QHBoxLayout()
         self.conn_row1.setSpacing(6)
-        self.conn_row2 = QHBoxLayout()
-        self.conn_row2.setSpacing(6)
         self.conn_layout.addLayout(self.conn_row1)
-        self.conn_layout.addLayout(self.conn_row2)
         root.addWidget(self.conn_card)
 
         self.found_row = QHBoxLayout()
@@ -356,27 +358,30 @@ class ExplorerTab(QWidget):
         toolbar.addWidget(actions)
         root.addLayout(toolbar)
 
+        search_row = QHBoxLayout()
+        search_row.setSpacing(8)
         self.search = QLineEdit()
         self.search.setPlaceholderText("🔍  Lọc theo tên file...")
         self.search.textChanged.connect(lambda _: self._render())
-        root.addWidget(self.search)
+        search_row.addWidget(self.search, 3)
 
         self.drop_zone = QFrame()
         self.drop_zone.setObjectName("dropZone")
         self.drop_zone.setStyleSheet(
             "QFrame#dropZone { background:#101726; border:1px dashed #3A4666; "
-            "border-radius:10px; padding:6px; }"
+            "border-radius:10px; padding:4px; }"
         )
         drop_layout = QHBoxLayout(self.drop_zone)
-        drop_layout.setContentsMargins(10, 4, 10, 4)
-        drop_icon = QLabel("👁")
+        drop_layout.setContentsMargins(10, 2, 10, 2)
+        drop_icon = QLabel("⇪")
         drop_layout.addWidget(drop_icon)
-        self.drop_label = QLabel("Kéo file/thư mục vào đây để tải lên thư mục hiện tại")
+        self.drop_label = QLabel("Kéo file/thư mục vào đây để tải lên")
         self.drop_label.setObjectName("muted")
         drop_layout.addWidget(self.drop_label, 1)
         self.drop_zone.setAcceptDrops(True)
         self.setAcceptDrops(True)
-        root.addWidget(self.drop_zone)
+        search_row.addWidget(self.drop_zone, 2)
+        root.addLayout(search_row)
 
         self.grid = QListWidget()
         self.grid.setViewMode(QListWidget.IconMode)
@@ -1008,8 +1013,20 @@ class MediaViewer(QDialog):
 class HttpExplorer(ExplorerTab):
     def __init__(self):
         super().__init__("HTTP Client")
+        box, self.local_dir = make_field(
+            "Thư mục lưu file tải về", str(Path.home() / "Downloads")
+        )
+        box.setMaximumWidth(360)
+        self.title_row.addWidget(box)
+
         box, self.http_url = make_field("Địa chỉ server HTTP", "http://192.168.1.3:8080")
-        self.conn_row1.addWidget(box, 1)
+        self.conn_row1.addWidget(box, 2)
+        box, self.http_user = make_field("User (nếu có)", "")
+        box.setMaximumWidth(150)
+        self.conn_row1.addWidget(box)
+        box, self.http_password = make_field("Password", "", password=True)
+        box.setMaximumWidth(150)
+        self.conn_row1.addWidget(box)
         scan = QPushButton("◎  Quét HTTP")
         scan.setObjectName("ghost")
         scan.clicked.connect(self._scan)
@@ -1018,15 +1035,6 @@ class HttpExplorer(ExplorerTab):
         connect.setObjectName("primary")
         connect.clicked.connect(self.refresh)
         self.conn_row1.addWidget(connect)
-
-        box, self.local_dir = make_field(
-            "Thư mục lưu file tải về", str(Path.home() / "Downloads")
-        )
-        self.conn_row2.addWidget(box, 1)
-        box, self.http_user = make_field("User (nếu có)", "")
-        self.conn_row2.addWidget(box)
-        box, self.http_password = make_field("Password", "", password=True)
-        self.conn_row2.addWidget(box)
 
         self.current_path = "/"
         self.viewers = []
@@ -1288,6 +1296,12 @@ class FtpExplorer(ExplorerTab):
         self.queue_mode.setText("Tuần tự")
         self.ftp = None
 
+        box, self.local_dir = make_field(
+            "Thư mục lưu file tải về", str(Path.home() / "Downloads")
+        )
+        box.setMaximumWidth(360)
+        self.title_row.addWidget(box)
+
         box, self.ftp_host = make_field("Host FTP", "192.168.1.3")
         self.conn_row1.addWidget(box, 1)
         box, self.ftp_port = make_field("Port", "2121")
@@ -1308,11 +1322,6 @@ class FtpExplorer(ExplorerTab):
         connect.setObjectName("primary")
         connect.clicked.connect(self._connect)
         self.conn_row1.addWidget(connect)
-
-        box, self.local_dir = make_field(
-            "Thư mục lưu file tải về", str(Path.home() / "Downloads")
-        )
-        self.conn_row2.addWidget(box, 1)
         self._add_found([f"{system.local_ip()}:2121"], self._pick_found)
         self.refresh()
 
@@ -1502,6 +1511,12 @@ class SmbExplorer(ExplorerTab):
     def __init__(self):
         super().__init__("SMB Client")
 
+        box, self.local_dir = make_field(
+            "Thư mục lưu file tải về", str(Path.home() / "Downloads")
+        )
+        box.setMaximumWidth(360)
+        self.title_row.addWidget(box)
+
         box, self.smb_host = make_field("Host / IP", "192.168.1.3")
         self.smb_host.setMaximumWidth(200)
         self.conn_row1.addWidget(box)
@@ -1527,11 +1542,6 @@ class SmbExplorer(ExplorerTab):
         connect.setObjectName("primary")
         connect.clicked.connect(self._connect)
         self.conn_row1.addWidget(connect)
-
-        box, self.local_dir = make_field(
-            "Thư mục lưu file tải về", str(Path.home() / "Downloads")
-        )
-        self.conn_row2.addWidget(box, 1)
         self._add_found([system.local_ip()], self._pick_found)
         self.refresh()
 
