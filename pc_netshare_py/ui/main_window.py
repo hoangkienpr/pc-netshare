@@ -1,4 +1,6 @@
 import os
+import subprocess
+import sys
 from ctypes import wintypes
 
 from PySide6.QtCore import Qt, QTimer, QPoint, QRect
@@ -22,6 +24,8 @@ from ..pages.media import MediaPage
 from ..pages.network import NetworkPage
 from ..pages.qr import QrPage
 from ..pages.servers import ServersPage
+from ..pages.tweaks import TweaksPage
+from ..pages.settingspage import SettingsPage
 from ..services.system import CONFIG_DIR, STATE
 from ..services import updater
 from .command_palette import CommandPalette
@@ -140,13 +144,15 @@ class MainWindow(QMainWindow):
         pages = [
             ("▦", "Dashboard", DashboardPage()),
             ("▤", "Servers", ServersPage()),
-            ("◎", "Network Tools", NetworkPage()),
+            ("▥", "Network Tools", NetworkPage()),
             ("▩", "QR Tools", QrPage()),
             ("⇄", "Clients", ClientsPage()),
             ("▧", "File Manager", FileManagerPage()),
             ("▨", "Media Studio", MediaStudioPage()),
             ("▤", "ADB WiFi", AdbPage()),
             ("◉", "Screen Cast", CastPage()),
+            ("▣", "Windows Tweaks", TweaksPage()),
+            ("▢", "Cài đặt", SettingsPage()),
         ]
         for index, (icon, label, page) in enumerate(pages):
             button = SidebarButton(icon, label)
@@ -388,6 +394,23 @@ class MainWindow(QMainWindow):
                 ("📤 Cast file từ PC",
                  lambda: (self.select(cast_index), cast._cast_local_file())),
             ]
+        twpage, tw_index = self._page_by_label("Windows Tweaks")
+        if twpage is not None:
+            commands += [
+                ("🛡 Tạo Restore Point", lambda: (self.select(tw_index), twpage._restore_point())),
+                ("↩ Undo tweak gần nhất", lambda: (self.select(tw_index), twpage._undo_last())),
+                ("🧹 Preview dọn dẹp", lambda: (self.select(tw_index), twpage._cleanup_preview())),
+                ("📤 Export diagnostics", lambda: (self.select(tw_index), twpage._export_diagnostics())),
+                ("🔄 Refresh Windows Tweaks", lambda: (self.select(tw_index), twpage.refresh_all())),
+                ("🧰 Mở tab Startup Tweaks", lambda: (self.select(tw_index), twpage.tabs.setCurrentIndex(1), twpage._load_startup())),
+                ("🧰 Mở tab Services Tweaks", lambda: (self.select(tw_index), twpage.tabs.setCurrentIndex(2), twpage._load_services())),
+                ("📜 Mở lịch sử Tweaks", lambda: (self.select(tw_index), twpage.tabs.setCurrentIndex(3), twpage._load_history())),
+            ]
+        commands += [
+            ("📄 Mở app.log", self._open_app_log),
+            ("⬆ Kiểm tra cập nhật GitHub", self._check_update_manual),
+            ("🧪 Chạy smoke check", self._run_smoke_check),
+        ]
         dialog = CommandPalette(commands, self)
         dialog.exec()
 
@@ -408,6 +431,49 @@ class MainWindow(QMainWindow):
         clear.clicked.connect(lambda: (TOAST_HISTORY.clear(), listing.clear()))
         layout.addWidget(clear)
         dialog.exec()
+
+
+    def _open_app_log(self):
+        try:
+            from ..services.app_log import LOG_FILE
+            LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            LOG_FILE.touch(exist_ok=True)
+            os.startfile(str(LOG_FILE))
+        except Exception as e:
+            QMessageBox.warning(self, "Log", str(e))
+
+    def _check_update_manual(self):
+        import json as _json, urllib.request, urllib.error, webbrowser
+        release_url = "https://github.com/hoangkienpr/pc-netshare/releases/latest"
+        api_url = "https://api.github.com/repos/hoangkienpr/pc-netshare/releases/latest"
+        try:
+            req = urllib.request.Request(api_url, headers={"User-Agent": "PCNetShare"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                data = _json.loads(r.read().decode("utf-8", errors="replace"))
+            tag = data.get("tag_name", "")
+            url = data.get("html_url", release_url)
+            if QMessageBox.question(self, "Cập nhật", f"Release mới nhất: {tag}\n{url}\n\nMở trang release?", QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
+                webbrowser.open(url)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                msg = "Repo đang ở chế độ riêng tư hoặc API không công khai."
+            else:
+                msg = f"HTTP {e.code}"
+            if QMessageBox.question(self, "Cập nhật", f"Không kiểm tra qua API được: {msg}\n\nMở trang Release trong trình duyệt?", QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
+                webbrowser.open(release_url)
+        except Exception as e:
+            QMessageBox.warning(self, "Cập nhật", f"Không kiểm tra được: {e}")
+
+    def _run_smoke_check(self):
+        try:
+            script = Path(__file__).resolve().parents[2] / "smoke_check.py"
+            if not script.exists():
+                QMessageBox.warning(self, "Smoke check", f"Không tìm thấy {script}")
+                return
+            subprocess.Popen([sys.executable, str(script)], cwd=str(script.parent), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            QMessageBox.information(self, "Smoke check", "Đã chạy smoke_check.py ở nền.")
+        except Exception as e:
+            QMessageBox.warning(self, "Smoke check", str(e))
 
     def _export_settings(self):
         from PySide6.QtWidgets import QFileDialog
