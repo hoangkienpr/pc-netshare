@@ -6,6 +6,7 @@ cd /d "%~dp0"
 set "TAG=v0.1.0"
 set "ASSET=PC.NetShare.Python.Full.exe"
 set "REPO_URL=https://github.com/hoangkienpr/pc-netshare.git"
+set "RELEASE_URL=https://github.com/hoangkienpr/pc-netshare/releases/tag/%TAG%"
 
 echo [1/6] Kiem tra gh / git remote...
 where gh >nul 2>&1
@@ -38,7 +39,7 @@ set "DEST=%DEST_DIR%\PC NetShare Python.exe"
 copy /Y "%SRC%" "%DEST%" >nul 2>&1
 if not errorlevel 1 goto :copy_ok
 
-echo Folder full dang bi khoa -> copy sang folder co timestamp...
+echo Folder full dang bi khoa - copy sang folder co timestamp...
 for /f %%i in ('powershell -NoProfile -Command "Get-Date -Format HHmmss"') do set "TS=%%i"
 set "DEST_DIR=dist\PC_NetShare_Python_Full_!TS!"
 mkdir "%DEST_DIR%" >nul 2>&1
@@ -65,6 +66,7 @@ git push -u origin %BRANCH%
 if errorlevel 1 goto :fail
 
 echo [6/6] Upload exe len GitHub Release %TAG%...
+echo Dang upload %ASSET% ...
 set "UPLOAD_EXE=dist\%ASSET%"
 copy /Y "%EXE%" "%UPLOAD_EXE%" >nul 2>&1
 if errorlevel 1 goto :fail
@@ -79,11 +81,13 @@ if errorlevel 1 (
   gh release upload %TAG% "%UPLOAD_EXE%" --clobber
   if errorlevel 1 goto :fail
 )
+echo Da upload xong. Kiem tra release:
+gh release view %TAG%
 
 echo.
 echo HOAN TAT:
 echo  - Source: %REPO_URL% (branch %BRANCH%)
-echo  - Release: %REPO_URL%/releases/tag/%TAG%
+echo  - Release: %RELEASE_URL%
 echo  - Asset: %ASSET%
 exit /b 0
 
