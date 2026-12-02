@@ -65,14 +65,18 @@ git push -u origin %BRANCH%
 if errorlevel 1 goto :fail
 
 echo [6/6] Upload exe len GitHub Release %TAG%...
+set "UPLOAD_EXE=dist\%ASSET%"
+copy /Y "%EXE%" "%UPLOAD_EXE%" >nul 2>&1
+if errorlevel 1 goto :fail
+gh release delete-asset %TAG% PC.NetShare.Python.exe --yes >nul 2>&1
 gh release view %TAG% >nul 2>&1
 if errorlevel 1 (
-  gh release create %TAG% "%EXE%#%ASSET%" ^
+  gh release create %TAG% "%UPLOAD_EXE%" ^
     --title "PC NetShare Python %TAG%" ^
-    --notes "Bfull onefile cho Windows."
+    --notes "Ban build onefile (full) cho Windows."
   if errorlevel 1 goto :fail
 ) else (
-  gh release upload %TAG% "%EXE%#%ASSET%" --clobber
+  gh release upload %TAG% "%UPLOAD_EXE%" --clobber
   if errorlevel 1 goto :fail
 )
 
